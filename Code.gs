@@ -239,6 +239,32 @@ function getById_(rows, id, label) {
   fail_(label + ' ' + id + ' was not found.');
 }
 
+function newItemSpec_(o) {
+  return { Name: reqStr_(o, 'Name'), Type: reqEnum_(o, 'Type', TYPES), Unit: reqStr_(o, 'Unit') };
+}
+
+function findByName_(rows, name, type) {
+  var n = String(name).trim().toLowerCase();
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].Type === type && String(rows[i].Name).trim().toLowerCase() === n) return rows[i];
+  }
+  return null;
+}
+
+function writeTable_(name, rows) {
+  var sh = sheet_(name);
+  var headers = TABS[name];
+  var last = sh.getLastRow();
+  if (last >= 2) sh.getRange(2, 1, last - 1, headers.length).clearContent();
+  if (!rows.length) return;
+  headers.forEach(function (h, i) {
+    if (NUM_COLS.indexOf(h) < 0) sh.getRange(2, i + 1, rows.length, 1).setNumberFormat('@');
+  });
+  sh.getRange(2, 1, rows.length, headers.length).setValues(rows.map(function (r) {
+    return headers.map(function (h) { return r[h]; });
+  }));
+}
+
 /* ---------- Actions ---------- */
 
 var ACTIONS = {
@@ -279,6 +305,10 @@ var ACTIONS = {
     updateObj_('Inventory', id, { OnHand: next, UpdatedAt: today_() });
   },
 
+  /* Ingredient lines carry an InventoryID, or a NewItem {Name, Type, Unit} for
+     items that are not in inventory yet (used by the BeerSmith import). New items
+     are added with 0 on hand and are never drawn down. Deduct false records the
+     recipe without touching stock. */
   createBatch: function (d) {
     var number = reqInt_(d, 'Number', 1);
     var name = reqStr_(d, 'Name');
@@ -287,37 +317,54 @@ var ACTIONS = {
     var og = reqNum_(d, 'TargetOG', 1.0, 1.2);
     var fg = reqNum_(d, 'TargetFG', 0.98, 1.2);
     if (fg >= og) fail_('TargetFG must be lower than TargetOG.');
+    var deduct = d.Deduct !== false;
     var batches = readTable_('Batches');
     batches.forEach(function (b) { if (b.Number === number) fail_('Batch number ' + number + ' is already used.'); });
 
     var inv = readTable_('Inventory');
     var ings = Array.isArray(d.Ingredients) ? d.Ingredients : [];
     var totals = {};
+    var pending = {};
     var lines = ings.map(function (ing) {
-      var invId = reqStr_(ing, 'InventoryID');
       var qty = reqNum_(ing, 'Qty', 0);
       if (qty <= 0) fail_('Every ingredient quantity must be above 0.');
-      var item = getById_(inv, invId, 'Inventory item');
-      totals[invId] = round3_((totals[invId] || 0) + qty);
-      return { item: item, qty: qty };
-    });
-    Object.keys(totals).forEach(function (invId) {
-      var item = getById_(inv, invId, 'Inventory item');
-      if (totals[invId] > item.OnHand + 1e-9) {
-        fail_('Not enough ' + item.Name + '. Needs ' + totals[invId] + ' ' + item.Unit + ', has ' + item.OnHand + '.');
+      if (ing.NewItem && !optStr_(ing, 'InventoryID')) {
+        var spec = newItemSpec_(ing.NewItem);
+        var existing = findByName_(inv, spec.Name, spec.Type);
+        if (existing) return { item: existing, qty: qty, isNew: false };
+        var key = spec.Type + '|' + spec.Name.toLowerCase();
+        if (!pending[key]) pending[key] = spec;
+        return { spec: pending[key], qty: qty, isNew: true };
       }
+      var item = getById_(inv, reqStr_(ing, 'InventoryID'), 'Inventory item');
+      return { item: item, qty: qty, isNew: false };
     });
+    if (deduct) {
+      lines.forEach(function (l) { if (!l.isNew) totals[l.item.ID] = round3_((totals[l.item.ID] || 0) + l.qty); });
+      Object.keys(totals).forEach(function (invId) {
+        var item = getById_(inv, invId, 'Inventory item');
+        if (totals[invId] > item.OnHand + 1e-9) {
+          fail_('Not enough ' + item.Name + '. Needs ' + totals[invId] + ' ' + item.Unit + ', has ' + item.OnHand + '.');
+        }
+      });
+    }
 
     var batchId = newId_(ID_PREFIX.Batches);
     var today = today_();
+    Object.keys(pending).forEach(function (key) {
+      var spec = pending[key];
+      spec.ID = newId_(ID_PREFIX.Inventory);
+      appendObj_('Inventory', { ID: spec.ID, Name: spec.Name, Type: spec.Type, Unit: spec.Unit, OnHand: 0, ReorderAt: 0, UpdatedAt: today, Par: 0 });
+    });
     appendObj_('Batches', {
       ID: batchId, Number: number, Name: name, Style: style, VolumeGal: vol,
       TargetOG: og, TargetFG: fg, Stage: 'Planned', TankID: '', CreatedAt: today
     });
     lines.forEach(function (l) {
+      var src = l.isNew ? l.spec : l.item;
       appendObj_('BatchIngredients', {
         ID: newId_(ID_PREFIX.BatchIngredients), BatchID: batchId,
-        InventoryID: l.item.ID, Qty: l.qty, Unit: l.item.Unit
+        InventoryID: src.ID, Qty: round3_(l.qty), Unit: src.Unit
       });
     });
     Object.keys(totals).forEach(function (invId) {
@@ -325,6 +372,75 @@ var ACTIONS = {
       updateObj_('Inventory', invId, { OnHand: round3_(item.OnHand - totals[invId]), UpdatedAt: today });
     });
     appendObj_('StageLog', { ID: newId_(ID_PREFIX.StageLog), BatchID: batchId, Stage: 'Planned', Date: today });
+  },
+
+  /* Sets or adds stock from a BeerSmith inventory file. Items with an ID update that
+     row; items without one are matched by name and type or added as new rows. */
+  importInventory: function (d) {
+    var mode = reqEnum_(d, 'Mode', ['set', 'add']);
+    var list = Array.isArray(d.Items) ? d.Items : [];
+    if (!list.length) fail_('Choose at least one item to import.');
+    var inv = readTable_('Inventory');
+    var today = today_();
+    var plan = list.map(function (it) {
+      var qty = round3_(reqNum_(it, 'Qty', 0));
+      var id = optStr_(it, 'ID');
+      var item = id ? getById_(inv, id, 'Inventory item') : null;
+      var spec = null;
+      if (!item) {
+        spec = newItemSpec_(it);
+        item = findByName_(inv, spec.Name, spec.Type);
+      }
+      return { item: item, spec: spec, qty: qty };
+    });
+    var seen = {};
+    plan.forEach(function (p) {
+      if (p.item) {
+        var base = seen[p.item.ID] !== undefined ? seen[p.item.ID] : p.item.OnHand;
+        var next = mode === 'set' && seen[p.item.ID] === undefined ? p.qty : round3_(base + p.qty);
+        seen[p.item.ID] = next;
+      }
+    });
+    Object.keys(seen).forEach(function (id) { updateObj_('Inventory', id, { OnHand: seen[id], UpdatedAt: today }); });
+    var added = {};
+    plan.forEach(function (p) {
+      if (p.item) return;
+      var key = p.spec.Type + '|' + p.spec.Name.toLowerCase();
+      if (added[key]) { added[key].OnHand = round3_(added[key].OnHand + p.qty); return; }
+      added[key] = { ID: newId_(ID_PREFIX.Inventory), Name: p.spec.Name, Type: p.spec.Type, Unit: p.spec.Unit, OnHand: p.qty, ReorderAt: 0, UpdatedAt: today, Par: 0 };
+    });
+    Object.keys(added).forEach(function (key) { appendObj_('Inventory', added[key]); });
+  },
+
+  /* Replaces every tab with the contents of a JSON backup made by the app. */
+  restoreAll: function (d) {
+    var st = d.State;
+    if (!st || typeof st !== 'object') fail_('The backup has no data.');
+    var clean = {};
+    Object.keys(TABS).forEach(function (name) {
+      var rows = st[name];
+      if (rows === undefined) rows = [];
+      if (!Array.isArray(rows)) fail_('The backup tab ' + name + ' is not a list.');
+      var ids = {};
+      clean[name] = rows.map(function (r, i) {
+        if (!r || typeof r !== 'object') fail_(name + ' row ' + (i + 1) + ' is not a record.');
+        var id = optStr_(r, 'ID');
+        if (!id) fail_(name + ' row ' + (i + 1) + ' has no ID.');
+        if (ids[id]) fail_(name + ' has the ID ' + id + ' twice.');
+        ids[id] = true;
+        if (name === 'Batches' && STAGES.indexOf(String(r.Stage)) < 0) fail_('Batch ' + id + ' has an unknown stage.');
+        var o = {};
+        TABS[name].forEach(function (h) {
+          var v = r[h];
+          if (NUM_COLS.indexOf(h) >= 0) {
+            if (h === 'TempF' && (v === '' || v === null || v === undefined)) o[h] = '';
+            else o[h] = isFinite(Number(v)) ? Number(v) : 0;
+          } else o[h] = v === null || v === undefined ? '' : String(v);
+        });
+        return o;
+      });
+    });
+    Object.keys(TABS).forEach(function (name) { writeTable_(name, clean[name]); });
   },
 
   logReading: function (d) {

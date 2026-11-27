@@ -19,11 +19,17 @@ If you set up an earlier version, paste the new `Code.gs` and run `setup` again.
 
 When you change `Code.gs` later, publish it through Deploy, then Manage deployments, edit the existing deployment, and choose New version. The URL stays the same, so the app keeps working without new settings.
 
+The BeerSmith import and backup restore need the current `Code.gs`. If you set up an earlier version, paste the new file and publish a new version of the existing deployment before using them.
+
 The token and URL are stored only in your browser. Anyone who has both can read and change the sheet, so keep them private.
 
 ## Features
 
 Inventory groups grain, hops, yeast, and adjuncts, flags anything at or below its reorder point, and adjusts stock with plus and minus buttons. Each item can carry a par level, and low items appear in a shopping list showing how much to order to get back to par. Batches are planned with ingredients pulled straight from inventory, and each card shows a seven stage timeline from Planned through Brewed, Fermenting, Crashing, Carbonating, Packaged, and Kicked with the date each stage was reached. Crashing always comes before Carbonating, and only a carbonating batch can be packaged. The Ferment tab logs gravity, temperature, and notes, then charts gravity and temperature on two axes against the target final gravity. Tanks are drawn as conical fermenters that show their state at a glance: fermenting, crashing, or carbonating when full, with the liquid level drawn to the approximate volume, or dirty, clean, or sanitized when empty. A tank must be marked sanitized before a batch can be assigned, and releasing or packaging out of a tank marks it dirty. Packaged records kegs, bottles, and cans from common presets, reports yield and loss, and counts down the units on hand until the batch is marked Kicked automatically.
+
+BeerSmith import reads BeerSmith .bsmx files and BeerXML .xml files (File, Export in BeerSmith). A recipe file opens a review screen with the batch name, style, volume, and target gravities filled in. OG and FG come from the file when it carries them and are otherwise estimated from the grain bill, efficiency, and yeast attenuation. Each ingredient is matched to an inventory item by name, with amounts converted to that item's unit, or added to inventory as a new item with nothing on hand. Repeat additions such as two hop charges are combined, matched items can be drawn from stock or left untouched, and a file with several recipes lets you pick one. An ingredient file with inventory amounts opens a stock import that either replaces or adds to the amounts on hand.
+
+Save backup, in Settings, downloads a JSON file of every tab after a fresh sync. Load backup reads that file back and, after a confirmation, replaces everything in the sheet with it, which also makes it the way to move your data to a new sheet.
 
 The app caches the last synced state, so it opens instantly and still shows your data if the network drops.
 

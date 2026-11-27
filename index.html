@@ -180,6 +180,23 @@ input[type=date]{color-scheme:dark}
 .ferr{color:var(--red);font-size:13px;min-height:18px;margin:4px 0 8px}
 .sheet-foot{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
 .token-note{font-size:12.5px;color:var(--muted);margin:0 0 14px}
+.dsec{margin-top:18px}
+.dgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.hacts{display:flex;gap:8px;flex-wrap:wrap}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);opacity:0;pointer-events:none}
+.chk{display:flex;align-items:center;gap:10px;min-height:44px;margin:0 0 8px;font-size:14px;cursor:pointer}
+.chk input,.tick{width:22px;height:22px;min-height:0;padding:0;flex:none;accent-color:var(--amber);cursor:pointer}
+.bsrow{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px;margin-bottom:10px}
+.bsrow.off{opacity:.5}
+.bshead{display:flex;align-items:center;gap:10px}
+.bsname{flex:1;min-width:0;font-weight:600;overflow-wrap:anywhere}
+.bsmeta{display:block;font-size:12px;color:var(--muted);font-weight:400}
+.bsctl{display:grid;grid-template-columns:minmax(0,1fr) 116px;gap:8px;margin-top:8px}
+.bsq{display:flex;align-items:center;gap:6px}
+.bsq input{min-width:0}
+.bsunit{font-size:13px;color:var(--muted);min-width:24px}
+.bsrow .stock{font-size:12px;color:var(--muted);margin-top:6px}
+.bsrow .stock.over{color:var(--red)}
 
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;pointer-events:none;background:var(--raised);border:1px solid var(--border);border-left:4px solid var(--hop);padding:12px 16px;border-radius:10px;width:max-content;max-width:calc(100vw - 32px);z-index:80;transition:opacity .2s,transform .2s;font-size:14px}
 .toast.show{opacity:1;transform:translate(-50%,0)}
@@ -237,6 +254,15 @@ footer a{display:inline-block;min-height:44px;line-height:44px}
       <button type="button" class="btn act" data-do="testConn">Test connection</button>
       <button type="button" class="btn primary act" data-do="saveSettings">Save</button>
     </div>
+    <div class="fsec dsec">
+      <h3>Data</h3>
+      <p class="hint">Import a BeerSmith recipe or ingredient file (.bsmx, or BeerXML .xml from File, Export). A backup is a JSON file of everything in your sheet, and loading one replaces the sheet.</p>
+      <div class="dgrid">
+        <button type="button" class="btn act" data-do="importBS">Import BeerSmith</button>
+        <button type="button" class="btn act" data-do="saveBackup">Save backup</button>
+        <button type="button" class="btn act" data-do="loadBackup">Load backup</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -264,6 +290,7 @@ footer a{display:inline-block;min-height:44px;line-height:44px}
 </div>
 
 <datalist id="unitHints"><option value="lb"><option value="oz"><option value="kg"><option value="g"><option value="pkg"><option value="each"></datalist>
+<input type="file" id="fileIn" class="vh" tabindex="-1" aria-hidden="true">
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -393,6 +420,257 @@ footer a{display:inline-block;min-height:44px;line-height:44px}
     daysInTank: daysInTank, isLow: isLow, orderToPar: orderToPar, fillPct: fillPct, tankState: tankState, packagedGal: packagedGal, yieldPct: yieldPct, lossGal: lossGal,
     PACKAGE_PRESETS: PACKAGE_PRESETS
   };
+
+  /* ---------- BeerSmith parser (pure) ---------- */
+  /* BS-PARSER-START */
+  var BS = (function () {
+    var ENT = {
+      amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', reg: '\u00ae', trade: '\u2122', copy: '\u00a9', deg: '\u00b0',
+      auml: '\u00e4', ouml: '\u00f6', uuml: '\u00fc', Auml: '\u00c4', Ouml: '\u00d6', Uuml: '\u00dc', szlig: '\u00df',
+      aacute: '\u00e1', eacute: '\u00e9', iacute: '\u00ed', oacute: '\u00f3', uacute: '\u00fa', Eacute: '\u00c9',
+      agrave: '\u00e0', egrave: '\u00e8', ecirc: '\u00ea', acirc: '\u00e2', ocirc: '\u00f4', ccedil: '\u00e7', ntilde: '\u00f1',
+      aring: '\u00e5', oslash: '\u00f8', aelig: '\u00e6', rsquo: "'", lsquo: "'", rdquo: '"', ldquo: '"',
+      ndash: '-', mdash: '-', hellip: '...', frac12: '1/2', frac14: '1/4', frac34: '3/4'
+    };
+    var MASS_OZ = { mg: 0.000035274, g: 0.035274, kg: 35.274, oz: 1, lb: 16 };
+    var VOL_ML = { ml: 1, l: 1000, tsp: 4.92892, tbsp: 14.7868, floz: 29.5735, cup: 236.588, pt: 473.176, qt: 946.353, gal: 3785.41 };
+    var COUNT = { pkg: 1, each: 1 };
+    var ALIAS = {
+      lbs: 'lb', pound: 'lb', pounds: 'lb', ounce: 'oz', ounces: 'oz', gram: 'g', grams: 'g', gr: 'g', kilogram: 'kg', kgs: 'kg',
+      milligram: 'mg', liter: 'l', liters: 'l', litre: 'l', litres: 'l', milliliter: 'ml', millilitre: 'ml',
+      teaspoon: 'tsp', teaspoons: 'tsp', tablespoon: 'tbsp', tablespoons: 'tbsp', 'fl oz': 'floz', 'fl.oz': 'floz',
+      cups: 'cup', pint: 'pt', pints: 'pt', quart: 'qt', quarts: 'qt', gallon: 'gal', gallons: 'gal',
+      pkgs: 'pkg', package: 'pkg', packages: 'pkg', pack: 'pkg', packs: 'pkg', packet: 'pkg', packets: 'pkg', vial: 'pkg', vials: 'pkg', pouch: 'pkg',
+      item: 'each', items: 'each', ea: 'each', unit: 'each', units: 'each', tablet: 'each', tablets: 'each'
+    };
+    /* BeerSmith Misc unit codes. */
+    var MISC_UNITS = ['mg', 'g', 'oz', 'lb', 'kg', 'ml', 'tsp', 'tbsp', 'cup', 'pt', 'qt', 'l', 'gal', 'each'];
+
+    function decode(s) {
+      return String(s == null ? '' : s)
+        .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+        .replace(/&#x([0-9a-f]+);/gi, function (m, h) { return String.fromCharCode(parseInt(h, 16)); })
+        .replace(/&#(\d+);/g, function (m, d) { return String.fromCharCode(Number(d)); })
+        .replace(/&([a-z]+\d*);/gi, function (m, n) { return Object.prototype.hasOwnProperty.call(ENT, n) ? ENT[n] : m; })
+        .replace(/\s+/g, ' ').trim();
+    }
+    function blocks(xml, tag) {
+      var re = new RegExp('<' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + tag + '>', 'g');
+      var out = [], m;
+      while ((m = re.exec(xml || ''))) out.push(m[1]);
+      return out;
+    }
+    function first(xml, tag) { return blocks(xml, tag)[0] || ''; }
+    function val(xml, tag) { return decode(first(xml, tag)); }
+    function num(xml, tag) { var v = parseFloat(val(xml, tag)); return isFinite(v) ? v : 0; }
+    function strip(xml, tags) {
+      var s = xml || '';
+      tags.forEach(function (t) { s = s.replace(new RegExp('<' + t + '(?:\\s[^>]*)?>[\\s\\S]*?</' + t + '>', 'g'), ''); });
+      return s;
+    }
+    function r3(n) { return Math.round(n * 1000) / 1000; }
+
+    function unitKey(u) {
+      var k = String(u || '').toLowerCase().replace(/\s+/g, ' ').trim();
+      if (ALIAS[k]) k = ALIAS[k];
+      k = k.replace(/\.$/, '');
+      if (ALIAS[k]) k = ALIAS[k];
+      return k;
+    }
+    function known(u) { var k = unitKey(u); return !!(MASS_OZ[k] || VOL_ML[k] || COUNT[k]); }
+    function convert(amount, from, to) {
+      var a = unitKey(from), b = unitKey(to);
+      if (a === b) return amount;
+      if (MASS_OZ[a] && MASS_OZ[b]) return amount * MASS_OZ[a] / MASS_OZ[b];
+      if (VOL_ML[a] && VOL_ML[b]) return amount * VOL_ML[a] / VOL_ML[b];
+      if (COUNT[a] && COUNT[b]) return amount;
+      return null;
+    }
+    function defaultUnit(type, unit) {
+      if (type === 'Grain') return 'lb';
+      if (type === 'Hop') return 'oz';
+      if (type === 'Yeast') return 'pkg';
+      var k = unitKey(unit);
+      if (MASS_OZ[k]) return MASS_OZ[k] >= 16 ? 'lb' : (k === 'mg' ? 'g' : k);
+      return k || 'each';
+    }
+    /* Converts an amount into the unit an inventory item of this type would use. */
+    function settle(it) {
+      var u = it.ferm ? 'lb' : defaultUnit(it.type, it.unit);
+      var c = convert(it.amount, it.unit, u);
+      if (c === null) { u = unitKey(it.unit) || 'each'; c = it.amount; }
+      return { name: it.name, type: it.type, amount: r3(c), unit: u };
+    }
+    /* Combines repeat additions of the same ingredient, such as two hop additions. */
+    function merge(list) {
+      var out = [], idx = {};
+      list.forEach(function (it) {
+        if (!it.name || !(it.amount > 0)) return;
+        var s = settle(it);
+        var key = s.type + '|' + s.name.toLowerCase() + '|' + s.unit;
+        if (idx[key] !== undefined) out[idx[key]].amount = r3(out[idx[key]].amount + s.amount);
+        else { idx[key] = out.length; out.push(s); }
+      });
+      return out;
+    }
+    function yeastName(name, lab, pid) {
+      var tail = [lab, pid].filter(Boolean).join(' ');
+      return tail && name.indexOf(pid || '\u0000') < 0 ? name + ' (' + tail + ')' : name;
+    }
+    function yeastCount(n) { return n >= 1 && n <= 12 && Math.round(n) === n ? n : 1; }
+    function amountText(s) {
+      var m = /(-?[\d.]+)\s*([a-zA-Z][a-zA-Z. ]*)?/.exec(String(s || ''));
+      if (!m) return null;
+      var a = parseFloat(m[1]);
+      return isFinite(a) ? { amount: a, unit: (m[2] || '').trim() } : null;
+    }
+    function gravity(fs, gal, eff) {
+      if (!(gal > 0)) return 0;
+      var pts = 0;
+      fs.forEach(function (f) {
+        var lb = f.lb, y = f.yield > 0 ? f.yield : (f.mashed ? 75 : 100);
+        pts += lb * (y / 100) * 46.214 * (f.mashed ? eff / 100 : 1);
+      });
+      return pts > 0 ? 1 + pts / gal / 1000 : 0;
+    }
+    function plausible(g) { return g > 1.001 && g < 1.2; }
+    function finish(rec, est, att) {
+      var og = plausible(rec.og) ? rec.og : plausible(est) ? est : 1.05;
+      var a = att > 0 && att < 100 ? att : 75;
+      var fg = plausible(rec.fg) && rec.fg < og ? rec.fg : 1 + (og - 1) * (1 - a / 100);
+      if (fg >= og) fg = 1 + (og - 1) * 0.25;
+      return { name: rec.name || 'Imported recipe', style: rec.style || '', volGal: Math.round(rec.volGal * 100) / 100 || 5,
+        og: r3(og), fg: r3(Math.max(0.99, fg)), items: merge(rec.items) };
+    }
+
+    /* ----- BeerSmith .bsmx ----- */
+    function bsmxGrain(g, withInv) {
+      var t = Math.round(num(g, 'F_G_TYPE'));
+      return { name: val(g, 'F_G_NAME'), type: t === 0 ? 'Grain' : 'Adjunct', amount: withInv ? num(g, 'F_G_INVENTORY') : num(g, 'F_G_AMOUNT'), unit: 'oz',
+        yield: num(g, 'F_G_YIELD'), code: t, ferm: true };
+    }
+    function bsmxHop(h, withInv) { return { name: val(h, 'F_H_NAME'), type: 'Hop', amount: withInv ? num(h, 'F_H_INVENTORY') : num(h, 'F_H_AMOUNT'), unit: 'oz' }; }
+    function bsmxYeast(y, withInv) {
+      var amt = withInv ? num(y, 'F_Y_INVENTORY') : yeastCount(num(y, 'F_Y_AMOUNT'));
+      return { name: yeastName(val(y, 'F_Y_NAME'), val(y, 'F_Y_LAB'), val(y, 'F_Y_PRODUCT_ID')), type: 'Yeast', amount: amt, unit: 'pkg',
+        att: (num(y, 'F_Y_MIN_ATTENUATION') + num(y, 'F_Y_MAX_ATTENUATION')) / 2 };
+    }
+    function bsmxMisc(m, withInv) {
+      var code = Math.round(num(m, 'F_M_UNITS'));
+      return { name: val(m, 'F_M_NAME'), type: 'Adjunct', amount: withInv ? num(m, 'F_M_INVENTORY') : num(m, 'F_M_AMOUNT'), unit: MISC_UNITS[code] || 'each' };
+    }
+    function parseBsmx(text) {
+      var recipes = blocks(text, 'Recipe').map(function (r) {
+        var ing = first(r, 'Ingredients');
+        var top = strip(r, ['Ingredients', 'F_R_STYLE', 'F_R_EQUIPMENT', 'F_R_MASH', 'F_R_AGE', 'F_R_CARB', 'F_R_BASE_GRAIN', 'F_R_WATER']);
+        var eq = first(r, 'F_R_EQUIPMENT');
+        var volOz = num(eq, 'F_E_BATCH_VOL') || num(top, 'F_R_VOLUME_MEASURED');
+        var gal = volOz > 0 ? volOz / 128 : 5;
+        var eff = num(eq, 'F_E_EFFICIENCY') || 72;
+        var grains = blocks(ing, 'Grain').map(function (g) { return bsmxGrain(g, false); });
+        var yeasts = blocks(ing, 'Yeast').map(function (y) { return bsmxYeast(y, false); });
+        var items = grains.concat(blocks(ing, 'Hops').map(function (h) { return bsmxHop(h, false); }), yeasts,
+          blocks(ing, 'Misc').map(function (m) { return bsmxMisc(m, false); }));
+        var est = gravity(grains.map(function (g) {
+          return { lb: g.amount / 16, yield: g.yield, mashed: g.code === 0 || g.code === 3 };
+        }), gal, eff);
+        return finish({ name: val(top, 'F_R_NAME'), style: val(first(r, 'F_R_STYLE'), 'F_S_NAME'), volGal: gal, og: 0, fg: 0, items: items },
+          est, yeasts.length ? yeasts[0].att : 0);
+      });
+      var stock = [];
+      if (!recipes.length) {
+        stock = merge([].concat(
+          blocks(text, 'Grain').map(function (g) { return bsmxGrain(g, true); }),
+          blocks(text, 'Hops').map(function (h) { return bsmxHop(h, true); }),
+          blocks(text, 'Yeast').map(function (y) { return bsmxYeast(y, true); }),
+          blocks(text, 'Misc').map(function (m) { return bsmxMisc(m, true); })));
+      }
+      return { recipes: recipes, stock: stock };
+    }
+
+    /* ----- BeerXML (File, Export in BeerSmith) ----- */
+    function invAmount(x, fallbackUnit) {
+      var t = amountText(val(x, 'INVENTORY'));
+      if (!t) return { amount: 0, unit: fallbackUnit };
+      return { amount: t.amount, unit: t.unit || fallbackUnit };
+    }
+    function bxFerm(f, withInv) {
+      var type = /grain/i.test(val(f, 'TYPE')) ? 'Grain' : 'Adjunct';
+      var a = withInv ? invAmount(f, 'lb') : { amount: num(f, 'AMOUNT'), unit: 'kg' };
+      return { name: val(f, 'NAME'), type: type, amount: a.amount, unit: a.unit, yield: num(f, 'YIELD'), mashed: /grain|adjunct/i.test(val(f, 'TYPE')), ferm: true };
+    }
+    function bxHop(h, withInv) {
+      var a = withInv ? invAmount(h, 'oz') : { amount: num(h, 'AMOUNT'), unit: 'kg' };
+      return { name: val(h, 'NAME'), type: 'Hop', amount: a.amount, unit: a.unit };
+    }
+    function bxYeast(y, withInv) {
+      var a = withInv ? invAmount(y, 'pkg') : { amount: 1, unit: 'pkg' };
+      if (withInv && convert(1, a.unit, 'pkg') === null) a = { amount: a.amount, unit: 'pkg' };
+      return { name: yeastName(val(y, 'NAME'), val(y, 'LABORATORY'), val(y, 'PRODUCT_ID')), type: 'Yeast', amount: a.amount, unit: a.unit, att: num(y, 'ATTENUATION') };
+    }
+    function bxMisc(m, withInv) {
+      if (withInv) { var a = invAmount(m, 'each'); return { name: val(m, 'NAME'), type: 'Adjunct', amount: a.amount, unit: a.unit }; }
+      var shown = amountText(val(m, 'DISPLAY_AMOUNT'));
+      if (shown && known(shown.unit)) {
+        return { name: val(m, 'NAME'), type: 'Adjunct', amount: shown.amount, unit: shown.unit };
+      }
+      var weight = /true/i.test(val(m, 'AMOUNT_IS_WEIGHT'));
+      return { name: val(m, 'NAME'), type: 'Adjunct', amount: num(m, 'AMOUNT') * (weight ? 1 : 1000), unit: weight ? 'kg' : 'ml' };
+    }
+    function parseBeerXml(text) {
+      var recipes = blocks(text, 'RECIPE').map(function (r) {
+        var top = strip(r, ['STYLE', 'EQUIPMENT', 'FERMENTABLES', 'HOPS', 'YEASTS', 'MISCS', 'WATERS', 'MASH']);
+        var litres = num(top, 'BATCH_SIZE');
+        var gal = litres > 0 ? litres / 3.78541 : 5;
+        var eff = num(top, 'EFFICIENCY') || 72;
+        var ferms = blocks(first(r, 'FERMENTABLES'), 'FERMENTABLE').map(function (f) { return bxFerm(f, false); });
+        var yeasts = blocks(first(r, 'YEASTS'), 'YEAST').map(function (y) { return bxYeast(y, false); });
+        var items = ferms.concat(blocks(first(r, 'HOPS'), 'HOP').map(function (h) { return bxHop(h, false); }), yeasts,
+          blocks(first(r, 'MISCS'), 'MISC').map(function (m) { return bxMisc(m, false); }));
+        var est = gravity(ferms.map(function (f) { return { lb: f.amount * 2.20462, yield: f.yield, mashed: f.mashed }; }), gal, eff);
+        var estOg = amountText(val(top, 'EST_OG')), estFg = amountText(val(top, 'EST_FG'));
+        var og = estOg && plausible(estOg.amount) ? estOg.amount : num(top, 'OG');
+        var fg = estFg && plausible(estFg.amount) ? estFg.amount : num(top, 'FG');
+        if (!plausible(og)) og = 0;
+        return finish({ name: val(top, 'NAME'), style: val(first(r, 'STYLE'), 'NAME'), volGal: gal, og: og, fg: og ? fg : 0, items: items },
+          est, yeasts.length ? yeasts[0].att : 0);
+      });
+      var stock = [];
+      if (!recipes.length) {
+        stock = merge([].concat(
+          blocks(text, 'FERMENTABLE').map(function (f) { return bxFerm(f, true); }),
+          blocks(text, 'HOP').map(function (h) { return bxHop(h, true); }),
+          blocks(text, 'YEAST').map(function (y) { return bxYeast(y, true); }),
+          blocks(text, 'MISC').map(function (m) { return bxMisc(m, true); })));
+      }
+      return { recipes: recipes, stock: stock };
+    }
+
+    function parse(text) {
+      var t = String(text || '');
+      if (/<F_R_NAME>|<F_G_NAME>|<F_H_NAME>|<F_Y_NAME>|<F_M_NAME>/.test(t)) { var a = parseBsmx(t); a.format = 'BeerSmith file'; return a; }
+      if (/<RECIPE[\s>]|<FERMENTABLE[\s>]|<HOP[\s>]|<YEAST[\s>]|<MISC[\s>]/.test(t)) { var b = parseBeerXml(t); b.format = 'BeerXML file'; return b; }
+      return { recipes: [], stock: [], format: '' };
+    }
+
+    function norm(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
+    /* Finds the inventory item that best matches an imported ingredient name. */
+    function match(name, type, inv) {
+      var n = norm(name), i, cand = null;
+      if (!n) return null;
+      for (i = 0; i < inv.length; i++) if (inv[i].Type === type && norm(inv[i].Name) === n) return inv[i];
+      for (i = 0; i < inv.length; i++) {
+        var m = norm(inv[i].Name);
+        if (inv[i].Type !== type || m.length < 4) continue;
+        if (n.indexOf(m) >= 0 || m.indexOf(n) >= 0) { if (!cand || m.length > norm(cand.Name).length) cand = inv[i]; }
+      }
+      return cand;
+    }
+
+    return { parse: parse, match: match, convert: convert, unitKey: unitKey, known: known, decode: decode };
+  })();
+  /* BS-PARSER-END */
+  window.FermentBS = BS;
 
   /* ---------- Network ---------- */
 
@@ -598,7 +876,7 @@ footer a{display:inline-block;min-height:44px;line-height:44px}
     inventory: function (p) {
       var inv = S.data.Inventory;
       var low = inv.filter(isLow).length;
-      var h = head('Inventory', inv.length ? plural(inv.length, 'item', 'items') + ', ' + low + ' low' : '', btn('Add item', 'addInv', '', 'primary'));
+      var h = head('Inventory', inv.length ? plural(inv.length, 'item', 'items') + ', ' + low + ' low' : '', '<div class="hacts">' + btn('Import', 'importBS', '', 'ghost', 'aria-label="Import a BeerSmith file"') + btn('Add item', 'addInv', '', 'primary') + '</div>');
       if (!inv.length) {
         p.innerHTML = h + emptyBox('No ingredients yet', 'Add the grain, hops, and yeast on your shelf. New batches draw their ingredients from this stock.', 'Add item', 'addInv');
         return;
@@ -617,7 +895,7 @@ footer a{display:inline-block;min-height:44px;line-height:44px}
     batches: function (p) {
       var list = S.data.Batches.slice().sort(byNumDesc);
       var active = list.filter(function (b) { return b.Stage !== 'Kicked'; }).length;
-      var h = head('Batches', list.length ? active + ' active of ' + list.length : '', btn('New batch', 'newBatch', '', 'primary'));
+      var h = head('Batches', list.length ? active + ' active of ' + list.length : '', '<div class="hacts">' + btn('Import', 'importBS', '', 'ghost', 'aria-label="Import a BeerSmith recipe"') + btn('New batch', 'newBatch', '', 'primary') + '</div>');
       if (!list.length) {
         p.innerHTML = h + emptyBox('No batches yet', 'Plan a batch, pick its ingredients from inventory, and walk it from brew day to the last pour.', 'New batch', 'newBatch');
         return;
@@ -941,7 +1219,7 @@ footer a{display:inline-block;min-height:44px;line-height:44px}
   }
 
   function batchForm() {
-    var next = S.data.Batches.reduce(function (m, b) { return Math.max(m, b.Number); }, 0) + 1;
+    var next = nextBatchNumber();
     var body = '<div class="two">' + fNum('Number', 'Batch number', next, '1', 'min="1"') + fNum('VolumeGal', 'Volume (gal)', 5, 'any', 'min="0"') + '</div>' +
       fText('Name', 'Name', '', 'autocomplete="off" placeholder="Harvest Moon"') +
       fText('Style', 'Style', '', 'autocomplete="off" placeholder="Amber ale"') +
@@ -1143,6 +1421,254 @@ footer a{display:inline-block;min-height:44px;line-height:44px}
     });
   }
 
+  /* ---------- Files: BeerSmith import and JSON backup ---------- */
+
+  var fileMode = '';
+
+  function nextBatchNumber() { return S.data.Batches.reduce(function (m, b) { return Math.max(m, b.Number); }, 0) + 1; }
+
+  function pickFile(mode) {
+    if (!S.url) { toast('Connect your sheet in Settings first.', 'err'); return; }
+    fileMode = mode;
+    var inp = $('fileIn');
+    inp.value = '';
+    inp.setAttribute('accept', mode === 'backup' ? '.json,application/json' : '.bsmx,.xml,text/xml,application/xml');
+    inp.click();
+  }
+
+  function readFileText(file) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () {
+        var buf = new Uint8Array(fr.result), text;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { text = new TextDecoder('windows-1252').decode(buf); }
+        resolve(text.replace(/^\ufeff/, ''));
+      };
+      fr.onerror = function () { reject(new Error('Could not read that file.')); };
+      fr.readAsArrayBuffer(file);
+    });
+  }
+
+  function onFile(inp) {
+    var file = inp.files && inp.files[0];
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) { toast('That file is too large to import.', 'err'); return; }
+    var mode = /\.json$/i.test(file.name) ? 'backup' : fileMode;
+    readFileText(file).then(function (text) {
+      if (mode === 'backup') loadBackup(text, file.name); else importBeerSmith(text, file.name);
+    }).catch(function (e) { toast(e.message, 'err'); });
+  }
+
+  function importBeerSmith(text, fname) {
+    var res;
+    try { res = BS.parse(text); } catch (e) { toast('Could not read ' + fname + '.', 'err'); return; }
+    if (res.recipes.length) { closeModal('settingsModal'); recipeImportForm(res, fname); return; }
+    if (res.stock.length) { closeModal('settingsModal'); stockImportForm(res, fname); return; }
+    toast(res.format ? 'No recipes or stocked ingredients were found in ' + fname + '.' : 'That does not look like a BeerSmith or BeerXML file.', 'err');
+  }
+
+  function mapSelect(it, matchId) {
+    var items = S.data.Inventory.slice().sort(function (a, b) { return a.Name.localeCompare(b.Name); });
+    var h = '<select name="bsMap" aria-label="Inventory match for ' + esc(it.name) + '"><option value="">New ' + esc(it.type.toLowerCase()) + ' item</option>';
+    TYPES.concat(['Other']).forEach(function (type) {
+      var g = items.filter(function (i) { return type === 'Other' ? TYPES.indexOf(i.Type) < 0 : i.Type === type; });
+      if (!g.length) return;
+      h += '<optgroup label="' + esc(type) + '">' + g.map(function (i) {
+        return '<option value="' + esc(i.ID) + '"' + (i.ID === matchId ? ' selected' : '') + '>' + esc(i.Name) + '</option>';
+      }).join('') + '</optgroup>';
+    });
+    return h + '</select>';
+  }
+
+  function importRow(it, i, withCheck) {
+    var m = BS.match(it.name, it.type, S.data.Inventory);
+    var q = m ? BS.convert(it.amount, it.unit, m.Unit) : it.amount;
+    var odd = m && q === null;
+    if (q === null) q = it.amount;
+    return '<div class="bsrow" data-i="' + i + '"' + (odd ? ' data-odd="1"' : '') + '>' +
+      '<div class="bshead">' + (withCheck ? '<input class="tick" type="checkbox" name="bsOn" checked aria-label="Include ' + esc(it.name) + '">' : '') +
+      '<div class="bsname">' + esc(it.name) + '<span class="bsmeta">' + esc(it.type) + ', ' + fq(it.amount) + ' ' + esc(it.unit) + ' in the file</span></div>' +
+      (withCheck ? '' : '<button type="button" class="btn icon ghost" data-do="rmBsRow" aria-label="Remove ' + esc(it.name) + '">&times;</button>') + '</div>' +
+      '<div class="bsctl">' + mapSelect(it, m ? m.ID : '') +
+      '<div class="bsq"><input name="bsQty" type="number" inputmode="decimal" step="any" min="0" value="' + round(q, 3) + '" aria-label="Amount of ' + esc(it.name) + '">' +
+      '<span class="bsunit">' + esc(m ? m.Unit : it.unit) + '</span></div></div><div class="stock"></div></div>';
+  }
+
+  function rowParts(row, items) {
+    var it = items[Number(row.getAttribute('data-i'))];
+    var id = row.querySelector('[name=bsMap]').value;
+    var on = row.querySelector('[name=bsOn]');
+    return { it: it, id: id, item: id ? find('Inventory', id) : null, on: on ? on.checked : true,
+      qty: Number(row.querySelector('[name=bsQty]').value), raw: row.querySelector('[name=bsQty]').value.trim(),
+      unit: row.querySelector('.bsunit').textContent };
+  }
+
+  function refreshImport(root, items, kind) {
+    var ded = root.querySelector('[name=bsDeduct]');
+    var deduct = ded ? ded.checked : false;
+    var mode = field(root, 'bsMode') || 'set';
+    var rows = root.querySelectorAll('.bsrow');
+    var totals = {}, i, p;
+    for (i = 0; i < rows.length; i++) {
+      p = rowParts(rows[i], items);
+      if (p.id && p.on && p.qty > 0) totals[p.id] = (totals[p.id] || 0) + p.qty;
+    }
+    for (i = 0; i < rows.length; i++) {
+      p = rowParts(rows[i], items);
+      var out = rows[i].querySelector('.stock'), over = false, txt;
+      if (rows[i].classList) { if (p.on) rows[i].classList.remove('off'); else rows[i].classList.add('off'); }
+      if (!p.item) txt = kind === 'stock' ? 'Adds a new inventory item' : 'Added to inventory as a new item with 0 on hand';
+      else {
+        txt = fq(p.item.OnHand) + ' ' + p.item.Unit + ' on hand';
+        if (kind === 'stock') txt += ', becomes ' + fq(mode === 'set' ? totals[p.id] || 0 : p.item.OnHand + (totals[p.id] || 0)) + ' ' + p.item.Unit;
+        else if (deduct && totals[p.id] > p.item.OnHand + 1e-9) { over = true; txt = 'Only ' + txt + '. Lower the amount or stop drawing from inventory.'; }
+        if (rows[i].getAttribute('data-odd') === '1') txt += '. Units differ from the file, so check the amount';
+      }
+      out.textContent = txt;
+      if (over) out.classList.add('over'); else out.classList.remove('over');
+    }
+  }
+
+  function importChanged(e, items, kind) {
+    var t = e && e.target;
+    if (t && t.name === 'bsMap') {
+      var row = t.closest('.bsrow');
+      var it = items[Number(row.getAttribute('data-i'))];
+      var item = t.value ? find('Inventory', t.value) : null;
+      var unit = item ? item.Unit : it.unit;
+      var c = BS.convert(it.amount, it.unit, unit);
+      if (c === null) row.setAttribute('data-odd', '1');
+      else { row.removeAttribute('data-odd'); row.querySelector('[name=bsQty]').value = round(c, 3); }
+      row.querySelector('.bsunit').textContent = unit;
+    }
+    refreshImport($('formBody'), items, kind);
+  }
+
+  function collectImportRows(root, items, needPositive) {
+    var out = [];
+    var rows = root.querySelectorAll('.bsrow');
+    for (var i = 0; i < rows.length; i++) {
+      var p = rowParts(rows[i], items);
+      if (!p.on) continue;
+      if (!p.raw || !isFinite(p.qty) || p.qty < 0) throw new Error('Check the amount for ' + p.it.name + '.');
+      if (needPositive && p.qty <= 0) throw new Error('Enter an amount for ' + p.it.name + ' or remove it.');
+      p.qty = round(p.qty, 3);
+      out.push(p);
+    }
+    return out;
+  }
+
+  function recipeFields(r, next) {
+    return '<div class="two">' + fNum('Number', 'Batch number', next, '1', 'min="1"') + fNum('VolumeGal', 'Volume (gal)', r.volGal, 'any', 'min="0"') + '</div>' +
+      fText('Name', 'Name', r.name, 'autocomplete="off"') +
+      fText('Style', 'Style', r.style, 'autocomplete="off" placeholder="Amber ale"') +
+      '<div class="two">' + fNum('TargetOG', 'Target OG', r.og.toFixed(3), '0.001') + fNum('TargetFG', 'Target FG', r.fg.toFixed(3), '0.001') + '</div>' +
+      '<p class="hint">OG and FG come from the file when it has them, otherwise they are estimated from the grain bill and yeast.</p>' +
+      '<label class="chk"><input type="checkbox" name="bsDeduct" checked><span>Draw matched ingredients from inventory</span></label>' +
+      '<div class="fsec"><h3>Ingredients</h3><p class="hint">' + (r.items.length ? 'Match each one to an inventory item, or keep New to add it. Units convert when the match uses a different one.' : 'This recipe lists no ingredients.') + '</p>' +
+      r.items.map(function (it, i) { return importRow(it, i, false); }).join('') + '</div>';
+  }
+
+  function recipeImportForm(res, fname) {
+    var cur = 0;
+    var next = nextBatchNumber();
+    var picker = res.recipes.length > 1 ? fSelect('bsRecipe', 'Recipe (' + res.recipes.length + ' in the file)', res.recipes.map(function (r, i) { return { v: i, t: r.name }; }), 0) : '';
+    var body = '<p class="hint">From ' + esc(fname) + '. Check the numbers, then create the batch.</p>' + picker + '<div id="bsWrap"></div>';
+    openForm('Import recipe', body, 'Create batch', function (root) {
+      var r = res.recipes[cur];
+      var og = needNum(root, 'TargetOG', 'Target OG', 1.0, 1.2);
+      var fg = needNum(root, 'TargetFG', 'Target FG', 0.98, 1.2);
+      if (fg >= og) throw new Error('Target FG must be lower than target OG.');
+      var num = needNum(root, 'Number', 'Batch number', 1);
+      if (Math.floor(num) !== num) throw new Error('Batch number must be a whole number.');
+      if (S.data.Batches.some(function (b) { return b.Number === num; })) throw new Error('Batch #' + num + ' already exists.');
+      var deduct = root.querySelector('[name=bsDeduct]').checked;
+      var rows = collectImportRows(root, r.items, true);
+      if (deduct) {
+        var totals = {};
+        rows.forEach(function (p) { if (p.item) totals[p.id] = (totals[p.id] || 0) + p.qty; });
+        Object.keys(totals).forEach(function (id) {
+          var item = find('Inventory', id);
+          if (totals[id] > item.OnHand + 1e-9) throw new Error('Not enough ' + item.Name + ' on hand. Lower it or stop drawing from inventory.');
+        });
+      }
+      return {
+        action: 'createBatch',
+        data: {
+          Number: num, Name: needText(root, 'Name', 'Name'), Style: field(root, 'Style') || 'Unspecified',
+          VolumeGal: needNum(root, 'VolumeGal', 'Volume', 0.1), TargetOG: og, TargetFG: fg, Deduct: deduct,
+          Ingredients: rows.map(function (p) {
+            return p.item ? { InventoryID: p.id, Qty: p.qty } : { NewItem: { Name: p.it.name, Type: p.it.type, Unit: p.unit }, Qty: p.qty };
+          })
+        },
+        done: 'Batch #' + num + ' imported'
+      };
+    }, function (b) {
+      function draw() { $('bsWrap').innerHTML = recipeFields(res.recipes[cur], next); refreshImport(b, res.recipes[cur].items, 'recipe'); }
+      draw();
+      b.onchange = function (e) {
+        if (e && e.target && e.target.name === 'bsRecipe') { cur = Number(e.target.value) || 0; draw(); return; }
+        importChanged(e, res.recipes[cur].items, 'recipe');
+      };
+      b.oninput = function () { refreshImport(b, res.recipes[cur].items, 'recipe'); };
+    });
+  }
+
+  function stockImportForm(res, fname) {
+    var items = res.stock;
+    var body = '<p class="hint">' + plural(items.length, 'stocked ingredient', 'stocked ingredients') + ' found in ' + esc(fname) + '. Untick anything you do not want to bring in.</p>' +
+      fSelect('bsMode', 'On hand amounts', [{ v: 'set', t: 'Replace with the BeerSmith amount' }, { v: 'add', t: 'Add the BeerSmith amount' }], 'set') +
+      '<div class="fsec"><h3>Ingredients</h3>' + items.map(function (it, i) { return importRow(it, i, true); }).join('') + '</div>';
+    openForm('Import inventory', body, 'Import items', function (root) {
+      var rows = collectImportRows(root, items, false);
+      if (!rows.length) throw new Error('Tick at least one item to import.');
+      return {
+        action: 'importInventory',
+        data: {
+          Mode: field(root, 'bsMode'),
+          Items: rows.map(function (p) { return p.item ? { ID: p.id, Qty: p.qty } : { Name: p.it.name, Type: p.it.type, Unit: p.unit, Qty: p.qty }; })
+        },
+        done: plural(rows.length, 'item', 'items') + ' imported'
+      };
+    }, function (b) {
+      refreshImport(b, items, 'stock');
+      b.onchange = function (e) { importChanged(e, items, 'stock'); };
+      b.oninput = function () { refreshImport(b, items, 'stock'); };
+    });
+  }
+
+  function saveBackup() {
+    function save() {
+      var total = TABLES.reduce(function (s, t) { return s + S.data[t].length; }, 0);
+      if (!total) { toast('Nothing to back up yet. Connect and sync your sheet first.', 'err'); return; }
+      var doc = { app: 'appaday-138-ferment-log', format: 1, exportedAt: new Date().toISOString(), syncedAt: S.savedAt, data: S.data };
+      var blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'ferment-log-backup-' + todayISO() + '.json';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 1500);
+      toast('Backup saved with ' + plural(S.data.Batches.length, 'batch', 'batches') + ' and ' + plural(S.data.Inventory.length, 'item', 'items'), 'ok');
+    }
+    if (S.url && !S.busy) refresh(false).then(save); else save();
+  }
+
+  function loadBackup(text, fname) {
+    var doc;
+    try { doc = JSON.parse(text); } catch (e) { toast('That file is not valid JSON.', 'err'); return; }
+    var src = doc && doc.data && typeof doc.data === 'object' ? doc.data : doc;
+    if (!src || typeof src !== 'object' || !TABLES.some(function (t) { return Array.isArray(src[t]); })) { toast('That file is not a Ferment Log backup.', 'err'); return; }
+    var data = normalize(src);
+    var when = doc.exportedAt ? new Date(doc.exportedAt) : null;
+    var label = when && !isNaN(when.getTime()) ? 'from ' + when.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : fname;
+    openConfirm('Replace your sheet data?', 'The backup ' + label + ' holds ' + plural(data.Batches.length, 'batch', 'batches') + ', ' +
+      plural(data.Inventory.length, 'inventory item', 'inventory items') + ', and ' + plural(data.Tanks.length, 'tank', 'tanks') +
+      '. Restoring replaces everything in your sheet with it. Save a backup of the current data first if you might want it back.', 'Restore backup', function () {
+      api('restoreAll', { State: data }, 'Backup restored').then(function (ok) { if (ok) closeModal('settingsModal'); });
+    });
+  }
+
   /* ---------- Settings ---------- */
 
   function openSettings() {
@@ -1240,7 +1766,15 @@ footer a{display:inline-block;min-height:44px;line-height:44px}
       api('setTankStatus', { TankID: id, Status: st }, t.Name + ' marked ' + st.toLowerCase());
     },
     deplete1: function (id) { api('depleteGoods', { ID: id, Units: 1 }, '1 unit depleted'); },
-    depleteN: depleteForm
+    depleteN: depleteForm,
+    importBS: function () { pickFile('beersmith'); },
+    saveBackup: saveBackup,
+    loadBackup: function () { pickFile('backup'); },
+    rmBsRow: function (id, el) {
+      var r = el.closest('.bsrow');
+      if (r && r.parentNode) r.parentNode.removeChild(r);
+      fireFormInput();
+    }
   };
 
   function onClick(e) {
@@ -1257,6 +1791,7 @@ footer a{display:inline-block;min-height:44px;line-height:44px}
   }
 
   function onChange(e) {
+    if (e.target && e.target.id === 'fileIn') { onFile(e.target); return; }
     if (e.target && e.target.id === 'fermSel') {
       S.fermId = e.target.value;
       lsSet(K_FERM, S.fermId);
